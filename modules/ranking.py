@@ -107,10 +107,10 @@ def load_forest():
     return json.loads(MODEL.read_text(encoding="utf8"))
 
 
-def predict_gain(features):
+def predict_gain(features, forest=None):
     # Plain numeric trees avoid pickle compatibility issues across sklearn versions.
     estimates = []
-    for tree in load_forest():
+    for tree in (load_forest() if forest is None else forest):
         node = tree[0]
         while len(node) > 1:
             feature, threshold, left, right = node
@@ -128,8 +128,10 @@ def restore(image, kind):
     best = ranked[0]
     apply = best["score"] > 0 and best["sharpness"] > 0
     params = {k: v for k, v in best.items() if k not in ("score", "sharpness", "native_pixels")}
-    result = (wiener_deconvolution(image, kernel_for(params), params["balance"])
-              if apply else image.copy())
+    if apply:
+        from modules.refinement import enhance
+        result, params, method = enhance(image, params, preview(image))
+    else:
+        result, method = image.copy(), "Original Image Retained"
     return dict(image=result, parameters=params if apply else {}, candidates=ranked[:10],
-                method="Trained Wiener deconvolution" if apply else "Original Image Retained",
-                score=max(0., best["score"]))
+                method=method, score=max(0., best["score"]))

@@ -1538,7 +1538,7 @@ elif page == "Image Restoration":
             if result["candidates"]:
 
                 with st.expander(
-                    "Restoration Candidates"
+                    "Wiener candidates before refinement"
                 ):
 
                     st.dataframe(
@@ -1548,12 +1548,13 @@ elif page == "Image Restoration":
                         use_container_width=True
                     )
 
-            st.warning(
-                "Automatic parameter selection "
-                "uses experimental heuristics. "
-                "Compare candidates if the "
-                "restored image is unsatisfactory."
-            )
+                if result["parameters"].get("sharpening") and st.checkbox("Compare with previous Wiener result"):
+                    previous = candidate_image(
+                        image, result["blur_type"], result["candidates"][0]
+                    )
+                    left, right = st.columns(2)
+                    left.image(previous, caption="Previous Wiener result", use_container_width=True)
+                    right.image(restored, caption="Refined result", use_container_width=True)
 
             save_processed(restored)
 
@@ -1801,6 +1802,8 @@ elif page == "Image Restoration":
                     use_container_width=True
                 )
 
+                st.caption("These are the initial Wiener candidates. Automatic Restoration "
+                           "adds noise control and refinement to the selected result.")
                 count = min(3, len(candidates))
 
                 columns = st.columns(count)
