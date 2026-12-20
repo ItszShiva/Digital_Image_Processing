@@ -1,5 +1,4 @@
-"""Compare automatic restoration with and without the trained settings."""
-from unittest.mock import patch
+"""Compare the same trained Wiener selection before and after refinement."""
 
 import numpy as np
 import pandas as pd
@@ -15,10 +14,14 @@ def evaluate():
         reference = read("sharp", name)
         for kind in KINDS:
             image = read(kind, name)
-            with patch.object(ranking, "MODEL") as missing:
-                missing.is_file.return_value = False
-                previous = restoration.automatic_restore(image)["image"]
-            trained = restoration.automatic_restore(image)["image"]
+            result = restoration.automatic_restore(image)
+            trained = result["image"]
+            previous = image
+            if result["parameters"] and result["candidates"]:
+                best = result["candidates"][0]
+                previous = restoration.wiener_deconvolution(
+                    image, ranking.kernel_for(best), best["balance"]
+                )
             for method, output in (("input", image), ("previous", previous),
                                    ("trained", trained)):
                 rows.append({
@@ -31,8 +34,9 @@ def evaluate():
     print(results.groupby(["blur", "method"])[["SSIM", "PSNR", "unchanged"]].mean())
     for metric in ("SSIM", "PSNR"):
         table = results.pivot(index=["source", "blur"], columns="method", values=metric)
-        print(metric, "improved over input:", (table["trained"] > table["input"]).sum(),
-              "of", len(table))
+        for baseline in ("input", "previous"):
+            print(metric, "improved over", baseline,
+                  (table["trained"] > table[baseline]).sum(), "of", len(table))
 
 
 if __name__ == "__main__":

@@ -50,6 +50,13 @@ def train():
     forest = RandomForestRegressor(n_estimators=48, max_depth=8,
                                    min_samples_leaf=5, random_state=42)
     forest.fit(rows, gains)
+    save_forest(forest, MODEL)
+    train_noise(train_names)
+    print(f"Trained on {len(train_names)} sources, {len(rows)} candidates. "
+          f"Held out {len(test_names)} sources.")
+
+
+def save_forest(forest, path):
     trees = []
     for estimator in forest.estimators_:
         t = estimator.tree_
@@ -57,10 +64,35 @@ def train():
                       else [int(t.feature[i]), float(t.threshold[i]),
                             int(t.children_left[i]), int(t.children_right[i])]
                       for i in range(t.node_count)])
-    MODEL.parent.mkdir(exist_ok=True)
-    MODEL.write_text(json.dumps(trees, separators=(",", ":")), encoding="utf8")
-    print(f"Trained on {len(train_names)} sources, {len(rows)} candidates. "
-          f"Held out {len(test_names)} sources.")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(trees, separators=(",", ":")), encoding="utf8")
+
+
+def train_noise(names):
+    """Augment only training sources with fresh PSFs and sensor noise."""
+    from modules import noise
+    from modules.ranking import kernel_for, preview
+
+    rng = np.random.default_rng(42)
+    rows, levels = [], []
+    for name in names:
+        sharp = read("sharp", name)
+        for i in range(24):
+            params = {"kernel_size": int(rng.choice(list(range(5, 28, 2))))}
+            if i % 2:
+                params["angle"] = rng.uniform(0, 180)
+            else:
+                params["sigma"] = rng.uniform(1, 5)
+            clean = cv2.filter2D(sharp, -1, kernel_for(params))
+            level = float(rng.choice([0, 0, 0, .5, 1, 2, 3, 4, 6, 8, 10]))
+            noisy = clean + rng.normal(0, level, clean.shape)
+            patch = preview(np.clip(np.rint(noisy), 0, 255).astype(np.uint8))
+            rows.append(noise.features(patch))
+            levels.append(level)
+    forest = RandomForestRegressor(n_estimators=24, max_depth=6,
+                                   min_samples_leaf=4, random_state=42)
+    save_forest(forest.fit(rows, levels), noise.MODEL)
+    print(f"Trained noise estimator on {len(rows)} augmented examples.")
 
 
 if __name__ == "__main__":

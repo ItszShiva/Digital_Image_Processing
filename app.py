@@ -137,7 +137,8 @@ def read_image(uploaded_file):
 def compare_images(
     original,
     processed,
-    title="Processed Image"
+    title="Processed Image",
+    native_size=False
 ):
 
     col1, col2 = st.columns(2)
@@ -147,7 +148,8 @@ def compare_images(
         st.image(
             original,
             caption="Original Image",
-            use_container_width=True
+            width="content" if native_size else "stretch",
+            output_format="PNG"
         )
 
     with col2:
@@ -155,7 +157,8 @@ def compare_images(
         st.image(
             processed,
             caption=title,
-            use_container_width=True
+            width="content" if native_size else "stretch",
+            output_format="PNG"
         )
 
 
@@ -1509,11 +1512,13 @@ elif page == "Image Restoration":
                     "if the blur type or strength was estimated incorrectly."
                 )
 
-            compare_images(
-                image,
-                restored,
-                "Automatic Restoration"
+            height, width = restored.shape[:2]
+            native = st.checkbox(
+                f"View at original size ({width} × {height} pixels)",
+                help="Avoid enlarging small images. Larger images still fit the available space.",
+                key="restoration_native_size",
             )
+            compare_images(image, restored, "Automatic Restoration", native_size=native)
 
             c1, c2 = st.columns(2)
 
@@ -1538,7 +1543,7 @@ elif page == "Image Restoration":
             if result["candidates"]:
 
                 with st.expander(
-                    "Restoration Candidates"
+                    "Wiener candidates before refinement"
                 ):
 
                     st.dataframe(
@@ -1548,12 +1553,13 @@ elif page == "Image Restoration":
                         use_container_width=True
                     )
 
-            st.warning(
-                "Automatic parameter selection "
-                "uses experimental heuristics. "
-                "Compare candidates if the "
-                "restored image is unsatisfactory."
-            )
+                if result["parameters"].get("multiscale") and st.checkbox("Compare with initial Wiener result"):
+                    previous = candidate_image(
+                        image, result["blur_type"], result["candidates"][0]
+                    )
+                    left, right = st.columns(2)
+                    left.image(previous, caption="Initial Wiener result", use_container_width=True)
+                    right.image(restored, caption="Refined result", use_container_width=True)
 
             save_processed(restored)
 
@@ -1801,6 +1807,8 @@ elif page == "Image Restoration":
                     use_container_width=True
                 )
 
+                st.caption("These are the initial Wiener candidates. Automatic Restoration "
+                           "adds noise control and refinement to the selected result.")
                 count = min(3, len(candidates))
 
                 columns = st.columns(count)
