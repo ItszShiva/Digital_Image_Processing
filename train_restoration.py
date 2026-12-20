@@ -77,14 +77,14 @@ def train_noise(names):
     rows, levels = [], []
     for name in names:
         sharp = read("sharp", name)
-        for i in range(12):
-            params = {"kernel_size": int(rng.choice([5, 7, 9, 11, 15, 17, 21, 25, 27]))}
+        for i in range(24):
+            params = {"kernel_size": int(rng.choice(list(range(5, 28, 2))))}
             if i % 2:
                 params["angle"] = rng.uniform(0, 180)
             else:
                 params["sigma"] = rng.uniform(1, 5)
             clean = cv2.filter2D(sharp, -1, kernel_for(params))
-            level = float(rng.choice([0, 0, 0, .75, 1.5, 3, 6, 10]))
+            level = float(rng.choice([0, 0, 0, .5, 1, 2, 3, 4, 6, 8, 10]))
             noisy = clean + rng.normal(0, level, clean.shape)
             patch = preview(np.clip(np.rint(noisy), 0, 255).astype(np.uint8))
             rows.append(noise.features(patch))

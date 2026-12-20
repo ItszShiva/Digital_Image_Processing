@@ -1548,12 +1548,12 @@ elif page == "Image Restoration":
                         use_container_width=True
                     )
 
-                if result["parameters"].get("sharpening") and st.checkbox("Compare with previous Wiener result"):
+                if result["parameters"].get("multiscale") and st.checkbox("Compare with initial Wiener result"):
                     previous = candidate_image(
                         image, result["blur_type"], result["candidates"][0]
                     )
                     left, right = st.columns(2)
-                    left.image(previous, caption="Previous Wiener result", use_container_width=True)
+                    left.image(previous, caption="Initial Wiener result", use_container_width=True)
                     right.image(restored, caption="Refined result", use_container_width=True)
 
             save_processed(restored)

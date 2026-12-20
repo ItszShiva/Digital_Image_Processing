@@ -1,9 +1,10 @@
 """Boundary-aware Wiener restoration with optional Richardson-Lucy refinement."""
+
 import cv2
 import numpy as np
 
 
-def refine(image, kernel, balance, iterations=20):
+def refine(image, kernel, balance, iterations=20, rl_steps=3):
     # Solve (H*H + balance D*D)x = H*y with reflected boundaries.
     # D measures horizontal/vertical differences. Unlike a cyclic FFT solve,
     # opposite borders cannot contaminate the image through the inverse filter.
@@ -20,11 +21,11 @@ def refine(image, kernel, balance, iterations=20):
         # Fold the transpose of the reflection padding back into the field.
         z = cv2.copyMakeBorder(v, pad, pad, pad, pad, cv2.BORDER_CONSTANT)
         z = cv2.filter2D(z, -1, kernel[::-1, ::-1], borderType=cv2.BORDER_CONSTANT)
-        z[pad+1:2*pad+1] += z[:pad][::-1]
-        z[h-1:h+pad-1] += z[h+pad:][::-1]
+        z[pad + 1 : 2 * pad + 1] += z[:pad][::-1]
+        z[h - 1 : h + pad - 1] += z[h + pad :][::-1]
         z = z[pad:-pad]
-        z[:, pad+1:2*pad+1] += z[:, :pad][:, ::-1]
-        z[:, w-1:w+pad-1] += z[:, w+pad:][:, ::-1]
+        z[:, pad + 1 : 2 * pad + 1] += z[:, :pad][:, ::-1]
+        z[:, w - 1 : w + pad - 1] += z[:, w + pad :][:, ::-1]
         return z[:, pad:-pad]
 
     def normal(v):
@@ -47,9 +48,12 @@ def refine(image, kernel, balance, iterations=20):
         energy = updated
     np.clip(x, 0, 255, out=x)
     sensitivity = np.maximum(adjoint(np.ones_like(x)), 1e-4)
-    for _ in range(3):
+    for _ in range(rl_steps):
         ratio = (y + 2) / (blur(x) + 2)
-        x *= np.clip(adjoint(ratio) / sensitivity, .85, 1.15)
+        correction = np.clip(adjoint(ratio) / sensitivity, 0.85, 1.15)
+        if np.mean(np.abs(correction - 1)) < 0.00015:
+            break
+        x *= correction
         np.clip(x, 0, 255, out=x)
     return np.rint(x).astype(np.uint8)
 
@@ -61,18 +65,18 @@ def fine_kernel(patch, params):
     n = patch.shape[0]
     f = np.fft.fftfreq(n)
     radius = np.hypot(f[:, None], f)
-    mask = (radius > .04) & (radius < .48)
+    mask = (radius > 0.04) & (radius < 0.48)
     win = np.hanning(n)
-    spectrum = np.abs(np.fft.fft2((patch-patch.mean()) * np.outer(win, win)))
+    spectrum = np.abs(np.fft.fft2((patch - patch.mean()) * np.outer(win, win)))
     values = (spectrum * radius)[mask]
     observed = signature(values / max(np.percentile(values, 95), 1e-6))
     motion = "angle" in params
     key = "angle" if motion else "sigma"
-    step = .25 if motion else .1
+    step = 0.25 if motion else 0.1
     scores = []
     for i in range(-6, 7):
         value = round(params[key] + i * step, 3)
-        value = value % 180 if motion else max(.5, value)
+        value = value % 180 if motion else max(0.5, value)
         option = {**params, key: value}
         response = np.abs(np.fft.fft2(kernel_for(option), s=patch.shape))
         scores.append((float(np.sum(signature(response[mask]) * observed)), value))
@@ -86,26 +90,54 @@ def enhance(image, params, patch):
 
     level = noise.estimate(patch)
     motion = "angle" in params
-    # Broad, smoothly tapered Gaussians are well served by the FFT solution.
-    # A truncated PSF or a motion trail benefits from explicit edge handling.
-    iterative = motion or params["kernel_size"] < 4 * params["sigma"]
-    if iterative:
+    from modules.spectrum import gaussian_fit, gaussian_wiener, motion_fit, multiscale
+
+    params = params.copy()
+    h, w = image.shape[:2]
+    clean = level < 1.2 and min(h, w) >= 96
+    spectral = False
+    if clean and not motion:
+        n = min(256, h, w)
+        top, left = (h - n) // 2, (w - n) // 2
+        size, sigma, scale = gaussian_fit(image[top : top + n, left : left + n])
+        # Reject fits on low-texture areas or implausibly different widths.
+        spectral = scale >= 18 and 0.7 <= sigma / params["sigma"] <= 1.35
+        if spectral:
+            params = dict(kernel_size=size, sigma=sigma, signal_power=scale)
+    if motion and clean:
+        # Near the axes, directional scene edges can dominate the spectrum.
+        if abs((params["angle"] + 45) % 90 - 45) < 1:
+            params = fine_kernel(patch, params)
+        else:
+            params = motion_fit(patch, params)
+    iterative = not spectral and (motion or params["kernel_size"] < 4 * params["sigma"])
+    if iterative and not (motion and clean):
         params = fine_kernel(patch, params)
-    else:
-        params = params.copy()
     kernel = kernel_for(params)
-    penalty = max(0., level - .75) ** 2 * .001
-    if iterative:
-        params.pop("balance")
-        params["regularization"] = (.00012 if motion else .00045) + penalty
-        method = "Boundary-aware Wiener + Richardson-Lucy"
+    penalty = max(0.0, level - 0.75) ** 2 * 0.001
+    if spectral:
+        method = "Spectral Gaussian + multi-scale Wiener"
+    elif iterative:
+        params.pop("balance", None)
+        params["regularization"] = (0.000065 if motion and clean else 0.00045) + penalty
+        params["iterations"] = 74 if motion and clean else 32
+        params["max_rl_steps"] = 6 if level < 0.75 else 2
+        method = "Adaptive Wiener + Richardson-Lucy"
     else:
         params["balance"] = max(params["balance"], penalty)
         method = "Trained FFT Wiener"
 
     def process(tile):
+        if spectral:
+            return gaussian_wiener(tile, size, sigma, scale, 0.65)
         if iterative:
-            return refine(tile, kernel, params["regularization"], iterations=32)
+            return refine(
+                tile,
+                kernel,
+                params["regularization"],
+                params["iterations"],
+                params["max_rl_steps"],
+            )
         return wiener_deconvolution(tile, kernel, params["balance"])
 
     # Bound peak memory on large photos. Discard a halo around interior cuts.
@@ -114,17 +146,14 @@ def enhance(image, params, patch):
     halo = 4 * len(kernel)
     for i in range(0, h, 768):
         for j in range(0, w, 768):
-            top, left = max(0, i-halo), max(0, j-halo)
-            tile = process(image[top:i+768+halo, left:j+768+halo])
-            output[i:i+768, j:j+768] = tile[i-top:i-top+768, j-left:j-left+768]
+            top, left = max(0, i - halo), max(0, j - halo)
+            tile = process(image[top : i + 768 + halo, left : j + 768 + halo])
+            output[i : i + 768, j : j + 768] = tile[
+                i - top : i - top + 768, j - left : j - left + 768
+            ]
 
-    # Limit the edge boost to avoid amplifying noise and halos in flat areas.
-    strength = .12 / (1 + level**2) if iterative else 0.0
-    if not strength:
-        params.update(estimated_noise=round(level, 3), sharpening=0.0)
-        return output, params, method
-    detail = output.astype(np.float32) - cv2.GaussianBlur(output, (5, 5), 1)
-    boost = strength * np.clip(detail, -18, 18)
-    output = np.clip(np.rint(output + boost), 0, 255).astype(np.uint8)
-    params.update(estimated_noise=round(level, 3), sharpening=round(strength, 4))
+    params["estimated_noise"] = round(level, 3)
+    params["multiscale"] = iterative or spectral
+    if params["multiscale"]:
+        output = multiscale(output, 1.0 if motion else 0.4)
     return output, params, method
