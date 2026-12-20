@@ -22,6 +22,7 @@ from sklearn.metrics import (
 )
 
 from modules.features import extract_all_features
+from modules.ranking import spectral_features
 
 
 # ==========================================
@@ -113,6 +114,7 @@ def load_dataset():
                 image
             )
 
+            features.update(spectral_features(image))
             feature_rows.append(features)
 
             labels.append(label)
@@ -318,7 +320,8 @@ def train_model():
 
     joblib.dump(
         model_data,
-        MODEL_PATH
+        MODEL_PATH,
+        compress=3
     )
 
     # Save performance metrics

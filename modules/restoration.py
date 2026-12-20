@@ -609,6 +609,11 @@ def adaptive_restore(
     # Search on a smaller preview
     # to reduce computation time.
 
+    from modules import ranking
+
+    if ranking.MODEL.is_file():
+        return ranking.restore(image, blur_type)
+
     height, width = image.shape[:2]
 
     scale = min(
