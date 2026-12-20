@@ -3,8 +3,11 @@
 import cv2
 import numpy as np
 
+# Recompute edge weights between conjugate-gradient solves.
+DETAIL_STEPS = (36, 42, 45)
 
-def refine(image, kernel, balance, iterations=20, rl_steps=3):
+
+def refine(image, kernel, balance, iterations=20, rl_steps=3, detail=False):
     # Solve (H*H + balance D*D)x = H*y with reflected boundaries.
     # D measures horizontal/vertical differences. Unlike a cyclic FFT solve,
     # opposite borders cannot contaminate the image through the inverse filter.
@@ -29,23 +32,47 @@ def refine(image, kernel, balance, iterations=20, rl_steps=3):
         return z[:, pad:-pad]
 
     def normal(v):
-        lap = cv2.Laplacian(v, -1, borderType=cv2.BORDER_REPLICATE)
-        return adjoint(blur(v)) - balance * lap
+        if weights is None:
+            lap = cv2.Laplacian(v, -1, borderType=cv2.BORDER_REPLICATE)
+            return adjoint(blur(v)) - balance * lap
+        vertical, horizontal = weights
+        dy = (v[1:] - v[:-1]) * vertical
+        dx = (v[:, 1:] - v[:, :-1]) * horizontal
+        out = adjoint(blur(v))
+        out[1:] += dy
+        out[:-1] -= dy
+        out[:, 1:] += dx
+        out[:, :-1] -= dx
+        return out
 
     x = y.copy()
-    r = adjoint(y) - normal(x)
-    direction = r.copy()
-    energy = cv2.norm(r, cv2.NORM_L2SQR)
-    for _ in range(iterations):
-        if energy < 1e-8:
-            break
-        projected = normal(direction)
-        step = energy / max(float(np.sum(direction * projected)), 1e-12)
-        x += step * direction
-        r -= step * projected
-        updated = cv2.norm(r, cv2.NORM_L2SQR)
-        direction = r + (updated / energy) * direction
-        energy = updated
+    target = adjoint(y)
+    weights = None
+    # The first pass estimates edges. Later passes smooth flat regions
+    # more strongly, sharing edge locations across all colour channels.
+    for stage, steps in enumerate(DETAIL_STEPS if detail else (iterations,)):
+        if stage:
+
+            def weight(difference):
+                power = difference**2
+                if power.ndim == 3:
+                    power = power.mean(axis=2, keepdims=True)
+                return 0.000014 + 0.02 / (6 + power)
+
+            weights = weight(x[1:] - x[:-1]), weight(x[:, 1:] - x[:, :-1])
+        r = target - normal(x)
+        direction = r.copy()
+        energy = cv2.norm(r, cv2.NORM_L2SQR)
+        for _ in range(steps):
+            if energy < 1e-8:
+                break
+            projected = normal(direction)
+            step = energy / max(float(np.sum(direction * projected)), 1e-12)
+            x += step * direction
+            r -= step * projected
+            updated = cv2.norm(r, cv2.NORM_L2SQR)
+            direction = r + (updated / energy) * direction
+            energy = updated
     np.clip(x, 0, 255, out=x)
     sensitivity = np.maximum(adjoint(np.ones_like(x)), 1e-4)
     for _ in range(rl_steps):
@@ -115,6 +142,8 @@ def enhance(image, params, patch):
         params = fine_kernel(patch, params)
     kernel = kernel_for(params)
     penalty = max(0.0, level - 0.75) ** 2 * 0.001
+    # Keep the faster solver on large uploads and noisy inputs.
+    detail = motion and clean and h * w <= 1024 * 1024
     if spectral:
         method = "Spectral Gaussian + multi-scale Wiener"
     elif iterative:
@@ -122,7 +151,11 @@ def enhance(image, params, patch):
         params["regularization"] = (0.000065 if motion and clean else 0.00045) + penalty
         params["iterations"] = 74 if motion and clean else 32
         params["max_rl_steps"] = 6 if level < 0.75 else 2
-        method = "Adaptive Wiener + Richardson-Lucy"
+        if detail:
+            params["iterations"] = sum(DETAIL_STEPS)
+            method = "Edge-aware Wiener + Richardson-Lucy"
+        else:
+            method = "Adaptive Wiener + Richardson-Lucy"
     else:
         params["balance"] = max(params["balance"], penalty)
         method = "Trained FFT Wiener"
@@ -137,6 +170,7 @@ def enhance(image, params, patch):
                 params["regularization"],
                 params["iterations"],
                 params["max_rl_steps"],
+                detail=detail,
             )
         return wiener_deconvolution(tile, kernel, params["balance"])
 
@@ -155,5 +189,5 @@ def enhance(image, params, patch):
     params["estimated_noise"] = round(level, 3)
     params["multiscale"] = iterative or spectral
     if params["multiscale"]:
-        output = multiscale(output, 1.0 if motion else 0.4)
+        output = multiscale(output, 0.45 if detail else (1.0 if motion else 0.4))
     return output, params, method

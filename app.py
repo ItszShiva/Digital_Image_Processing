@@ -137,7 +137,8 @@ def read_image(uploaded_file):
 def compare_images(
     original,
     processed,
-    title="Processed Image"
+    title="Processed Image",
+    native_size=False
 ):
 
     col1, col2 = st.columns(2)
@@ -147,7 +148,8 @@ def compare_images(
         st.image(
             original,
             caption="Original Image",
-            use_container_width=True
+            width="content" if native_size else "stretch",
+            output_format="PNG"
         )
 
     with col2:
@@ -155,7 +157,8 @@ def compare_images(
         st.image(
             processed,
             caption=title,
-            use_container_width=True
+            width="content" if native_size else "stretch",
+            output_format="PNG"
         )
 
 
@@ -1509,11 +1512,13 @@ elif page == "Image Restoration":
                     "if the blur type or strength was estimated incorrectly."
                 )
 
-            compare_images(
-                image,
-                restored,
-                "Automatic Restoration"
+            height, width = restored.shape[:2]
+            native = st.checkbox(
+                f"View at original size ({width} × {height} pixels)",
+                help="Avoid enlarging small images. Larger images still fit the available space.",
+                key="restoration_native_size",
             )
+            compare_images(image, restored, "Automatic Restoration", native_size=native)
 
             c1, c2 = st.columns(2)
 
