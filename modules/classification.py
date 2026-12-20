@@ -123,6 +123,10 @@ def predict_blur(image):
         processed
     )
 
+    if "fit_difference" in feature_names:
+        from modules.ranking import spectral_features
+        features.update(spectral_features(processed))
+
     missing = [
         name for name in feature_names
         if name not in features

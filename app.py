@@ -1503,6 +1503,12 @@ elif page == "Image Restoration":
                 result["method"]
             )
 
+            if np.array_equal(image, restored):
+                st.warning(
+                    "The input was kept unchanged. Try Manual Restoration "
+                    "if the blur type or strength was estimated incorrectly."
+                )
+
             compare_images(
                 image,
                 restored,
@@ -1803,10 +1809,9 @@ elif page == "Image Restoration":
 
                     parameters = candidates[index]
 
-                    # Candidate parameters are based
-                    # on the adaptive preview size.
+                    # Trained candidates already use native pixel units.
 
-                    preview_scale = min(
+                    preview_scale = 1.0 if "native_pixels" in parameters else min(
                         1.0,
                         384.0 / max(image.shape[:2])
                     )
@@ -1889,7 +1894,7 @@ elif page == "Image Restoration":
                         )
 
                         st.write(
-                            "Heuristic Score:",
+                            "Predicted SSIM gain:" if "native_pixels" in parameters else "Heuristic score:",
                             round(
                                 parameters["score"], 4
                             )
@@ -1930,8 +1935,8 @@ elif page == "Image Restoration":
                             )
 
                 st.caption(
-                    "Candidate scores are heuristic "
-                    "rankings, not PSNR or SSIM."
+                    "Scores are estimates. Use a matching sharp reference "
+                    "to measure actual quality."
                 )
 
     # --------------------------------------
